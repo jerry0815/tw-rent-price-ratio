@@ -1,0 +1,34 @@
+name: Update Taiwan Rent-to-Price Data
+
+on:
+  schedule:
+    # Run on the 2nd, 12th, and 22nd of each month (after MOI LVR 1/11/21 releases)
+    - cron: '0 2 2,12,22 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run ETL pipeline
+        run: python3 -m pipeline.run_all --force-fetch
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Commit updated datasets
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/processed/summary.json data/processed/districts.csv data/processed/tw_county_svg.json web/public/data/
+          git diff --cached --quiet || git commit -m "data: update Taiwan LVR rent-to-price dataset"
+          git push

@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Large raw downloaded archives & binary SQLite DB (regenerated via pipeline/run_all.py)
+data/raw/lvr/*.zip
+data/raw/moi_rent_stats/*.pdf
+data/processed/*.sqlite
+
+# Node / Frontend
+web/node_modules/
+web/dist/
+.DS_Store

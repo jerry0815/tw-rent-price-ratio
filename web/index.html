@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台灣租金房價比分析平台｜各縣市與行政區毛租金投報率查詢</title>
+  <meta name="description" content="整合內政部實價登錄買賣與租賃開放資料（拆算車位每坪單價基準）與內政部租金統計基準，互動查詢比較台灣 22 縣市、246 行政區租金房價比與毛租金投報率。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Header -->
+    <header class="site-header">
+      <div class="container header-inner">
+        <div class="brand">
+          <div class="brand-kicker">TAIWAN HOUSING YIELD OBSERVATORY</div>
+          <h1>台灣租金房價比分析平台</h1>
+          <p class="brand-subtitle">以內政部實價登錄每坪純住宅單價為基準，透明比較全台 22 縣市與 246 行政區毛租金投報率與回本年數</p>
+        </div>
+        <div class="header-meta" id="header-meta">
+          <span class="meta-chip" id="meta-seasons">載入資料中…</span>
+          <span class="meta-chip" id="meta-samples"></span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Sticky Control Bar -->
+    <section class="control-bar" aria-label="資料篩選與口徑切換">
+      <div class="container control-grid">
+        <div class="control-group">
+          <label class="control-label" for="track-segmented">租金資料口徑</label>
+          <div id="track-segmented" class="segmented" role="group" aria-label="租金口徑">
+            <button type="button" class="seg-btn active" data-track="all_lvr">全體實價租賃</button>
+            <button type="button" class="seg-btn" data-track="market_only">一般市場（排社宅）</button>
+            <button type="button" class="seg-btn" data-track="social_housing">社宅包租代管</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label" for="metric-segmented">檢視指標</label>
+          <div id="metric-segmented" class="segmented" role="group" aria-label="指標切換">
+            <button type="button" class="seg-btn active" data-metric="gross_yield_pct">毛租金投報率 (%)</button>
+            <button type="button" class="seg-btn" data-metric="price_to_rent_years">房價租金比 (年)</button>
+          </div>
+        </div>
+
+        <div class="control-selects">
+          <label class="select-wrap">
+            <span>區域</span>
+            <select id="filter-region">
+              <option value="all">全台灣</option>
+              <option value="北部">北部</option>
+              <option value="中部">中部</option>
+              <option value="南部">南部</option>
+              <option value="東部">東部</option>
+              <option value="離島">離島</option>
+            </select>
+          </label>
+          <label class="select-wrap">
+            <span>建物型態</span>
+            <select id="filter-btype">
+              <option value="all">全體住宅</option>
+              <option value="電梯大樓/華廈">電梯大樓/華廈</option>
+              <option value="公寓">公寓（5樓以下）</option>
+              <option value="透天厝">透天厝</option>
+              <option value="套房">套房</option>
+            </select>
+          </label>
+          <label class="select-wrap">
+            <span>屋齡</span>
+            <select id="filter-age">
+              <option value="all">不限屋齡</option>
+              <option value="未滿30年">未滿 30 年</option>
+              <option value="30年以上">30 年以上</option>
+            </select>
+          </label>
+          <label class="select-wrap">
+            <span>樣本信賴度</span>
+            <select id="filter-confidence">
+              <option value="high" selected>高信賴 (各≥30筆)</option>
+              <option value="medium">中以上 (各≥10筆)</option>
+              <option value="all">顯示全部 (各≥3筆)</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <main class="container main-content">
+      <!-- KPI Row -->
+      <section class="kpi-row" aria-label="關鍵統計指標">
+        <article class="kpi-card">
+          <div class="kpi-label">篩選範圍毛租金投報率中位數</div>
+          <div class="kpi-value mono" id="kpi-yield">--%</div>
+          <div class="kpi-sub" id="kpi-yield-sub">年化租金 ÷ 買賣房價</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label">房價租金比（回本年數）</div>
+          <div class="kpi-value mono" id="kpi-pr">-- 年</div>
+          <div class="kpi-sub" id="kpi-pr-sub">買賣單價 ÷ 年租金單價</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label">買賣單價中位數（去車位）</div>
+          <div class="kpi-value mono" id="kpi-sale">-- 萬/坪</div>
+          <div class="kpi-sub" id="kpi-sale-sub">實價登錄住宅買賣</div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label">月租金單價中位數</div>
+          <div class="kpi-value mono" id="kpi-rent">-- 元/坪</div>
+          <div class="kpi-sub" id="kpi-rent-sub">對應所選租賃口徑</div>
+        </article>
+      </section>
+
+      <!-- Active County Filter Banner -->
+      <div id="active-city-banner" class="city-banner hidden">
+        <div class="city-banner-text">
+          目前聚焦縣市：<strong id="active-city-name"></strong>
+          <span id="active-city-stats" class="mono"></span>
+        </div>
+        <button type="button" id="clear-city-btn" class="btn-ghost">清除縣市篩選（返回全台）</button>
+      </div>
+
+      <!-- Primary Visual Grid: Taiwan Map + Scatter Plot -->
+      <section class="visual-grid">
+        <!-- Map Panel -->
+        <article class="panel map-panel">
+          <div class="panel-header">
+            <div>
+              <h2>台灣 22 縣市分布地圖</h2>
+              <p class="panel-desc">點擊任一縣市可篩選下方行政區清單與趨勢圖</p>
+            </div>
+            <div class="map-legend" id="map-legend"></div>
+          </div>
+          <div class="map-stage">
+            <svg id="taiwan-map" viewBox="0 0 420 560" role="img" aria-label="台灣 22 縣市租金房價比地圖"></svg>
+            <div id="map-tooltip" class="tooltip hidden"></div>
+          </div>
+        </article>
+
+        <!-- Right Column: Scatter + Trend -->
+        <div class="right-stack">
+          <article class="panel scatter-panel">
+            <div class="panel-header">
+              <div>
+                <h2>房價單價 vs. 租金單價 投報率等值線圖</h2>
+                <p class="panel-desc">虛線為 2%～5% 毛租金投報率等值線，點選圓點可加入下方地區 PK 比較</p>
+              </div>
+            </div>
+            <div class="chart-stage" id="scatter-stage">
+              <svg id="scatter-svg" viewBox="0 0 640 330" preserveAspectRatio="xMidYMid meet"></svg>
+              <div id="scatter-tooltip" class="tooltip hidden"></div>
+            </div>
+          </article>
+
+          <article class="panel trend-panel">
+            <div class="panel-header">
+              <div>
+                <h2 id="trend-title">近四季毛租金投報率與租金變化（全台）</h2>
+                <p class="panel-desc">對照全體實價租賃 vs. 一般市場租賃（排除社宅）季度走勢</p>
+              </div>
+              <div class="trend-legend">
+                <span class="leg-dot leg-all"></span>全體實價
+                <span class="leg-dot leg-mkt"></span>一般市場
+              </div>
+            </div>
+            <div class="trend-stage">
+              <svg id="trend-svg" viewBox="0 0 640 175" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- County Bar Comparison + MOI 115H1 Benchmark -->
+      <section class="secondary-grid">
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>22 縣市租金房價比排行（三軌對照）</h2>
+              <p class="panel-desc">點選任一列即可鎖定該縣市並檢視其下轄各鄉鎮市區</p>
+            </div>
+          </div>
+          <div id="county-bars" class="county-bars"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>地區 PK 比較器與租買試算</h2>
+              <p class="panel-desc">點選下方表格的「加入比較」按鈕，最多並列比較 4 個行政區</p>
+            </div>
+            <button type="button" id="reset-compare-btn" class="btn-ghost-sm">重設預設範例</button>
+          </div>
+          <div id="compare-cards" class="compare-grid"></div>
+          <div class="moi-benchmark-box" id="moi-benchmark-box"></div>
+        </article>
+      </section>
+
+      <!-- Full District Table -->
+      <section class="panel table-panel">
+        <div class="panel-header table-header-bar">
+          <div>
+            <h2>全台行政區完整排行表 <span id="table-count" class="count-tag mono"></span></h2>
+            <p class="panel-desc">點擊行政區列可展開四分位數（Q25 / 中位數 / Q75）與屋型細項比較</p>
+          </div>
+          <div class="table-actions">
+            <input type="search" id="district-search" class="search-input" placeholder="搜尋縣市或行政區（如：竹北、大安、西屯）…" aria-label="搜尋行政區" />
+            <select id="sort-select" class="sort-select" aria-label="排序方式">
+              <option value="yield_desc">投報率：由高到低</option>
+              <option value="yield_asc">投報率：由低到高</option>
+              <option value="sale_desc">房價單價：由高到低</option>
+              <option value="sale_asc">房價單價：由低到高</option>
+              <option value="rent_desc">租金單價：由高到低</option>
+              <option value="samples_desc">樣本總數：由多到少</option>
+            </select>
+            <button type="button" id="export-csv-btn" class="btn-primary">匯出篩選 CSV</button>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>縣市 / 行政區</th>
+                <th class="num">毛租金投報率</th>
+                <th class="num">房價租金比</th>
+                <th class="num">買賣中位數 (萬/坪)</th>
+                <th class="num">租金中位數 (元/坪)</th>
+                <th class="num">樣本數 (買/租)</th>
+                <th>信賴度</th>
+                <th class="center">PK</th>
+              </tr>
+            </thead>
+            <tbody id="district-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- District Detail Drawer / Modal -->
+      <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+        <div class="modal-card">
+          <div class="modal-head">
+            <div>
+              <div class="brand-kicker" id="detail-region"></div>
+              <h3 id="detail-title"></h3>
+            </div>
+            <button type="button" id="close-modal-btn" class="btn-ghost-sm" aria-label="關閉">關閉 ✕</button>
+          </div>
+          <div id="detail-body" class="modal-body"></div>
+        </div>
+      </div>
+
+      <!-- Methodology Footer -->
+      <footer class="methodology-footer">
+        <div class="method-grid">
+          <div>
+            <h3>資料來源與雙軌架構</h3>
+            <ul>
+              <li><strong>買賣與租賃實價登錄</strong>：內政部不動產交易實價查詢服務網 Open Data（<code>plvr.land.moi.gov.tw</code>），彙整近四季＋當期批次檔，每 10 日可透過 <code>python3 -m pipeline.run_all</code> 全自動更新。</li>
+              <li><strong>內政部租金補貼統計對照</strong>：支援匯入內政部國土管理署「全國行政區租金統計表一／表三（115 年上半年有效租約 83.3 萬件）」官方 PDF/CSV，與實價登錄互補驗證。</li>
+            </ul>
+          </div>
+          <div>
+            <h3>計算口徑與清洗規則</h3>
+            <ul>
+              <li><strong>每坪純住宅基準</strong>：自動拆算車位總價與車位面積（1 坪 = 3.305785 m²），排除純土地／純車位、商辦廠房店面、親友及特殊關係交易與離群極端值。</li>
+              <li><strong>核心公式</strong>：毛租金投報率 = <code>(中位數月租金單價 × 12) ÷ 中位數買賣單價</code>；房價租金比 = <code>中位數買賣單價 ÷ (中位數月租金單價 × 12)</code>。本工具僅供研究參考，未扣除稅費、修繕與空置率。</li>
+            </ul>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
