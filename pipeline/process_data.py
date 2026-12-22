@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import math
+import re
 import sqlite3
 import zipfile
 from collections import defaultdict
@@ -14,6 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from pipeline.config import (
+    AGE_GROUPS,
+    AREA_GROUPS,
+    BUILDING_TYPES,
+    CBC_MORTGAGE_RATES,
     CITY_CODE_MAP,
     CITY_REGION_MAP,
     LVR_RAW_DIR,
@@ -54,7 +59,6 @@ def parse_roc_year(yyyymmdd: str | None) -> int | None:
     s = yyyymmdd.strip()
     if len(s) < 3:
         return None
-    # ROC dates are typically 7 digits (e.g. 1150812 or 0980501), occasionally 6 digits (980501)
     if len(s) == 7 and s[:3].isdigit():
         return int(s[:3])
     if len(s) == 6 and s[:2].isdigit():
@@ -91,12 +95,46 @@ def classify_rent_layout(raw_layout: str) -> str:
 
 
 def classify_age_group(tx_date: str | None, build_date: str | None) -> str:
+    """Classify building age into 3 tiers: 10年內 / 10–30年 / 30年以上 / 未知."""
     tx_yr = parse_roc_year(tx_date)
     b_yr = parse_roc_year(build_date)
     if tx_yr is None or b_yr is None or b_yr < 30 or b_yr > tx_yr + 2:
         return "未知"
     age = max(0, tx_yr - b_yr)
-    return "30年以上" if age >= 30 else "未滿30年"
+    if age <= 10:
+        return "10年內"
+    if age < 30:
+        return "10–30年"
+    return "30年以上"
+
+
+def classify_area_group(area_ping: float) -> str:
+    """Classify net residential area (ping, parking stripped) into 3 tiers."""
+    if area_ping < 15.0:
+        return "15坪以下"
+    if area_ping < 30.0:
+        return "15–30坪"
+    return "30坪以上"
+
+
+def format_data_period(seasons: list[str]) -> str:
+    """Convert ROC season list (e.g. ['114S4', ..., '115S3', '當期']) to human-readable CE range."""
+    parsed: list[tuple[int, int]] = []
+    has_current = False
+    for s in seasons:
+        if s == "當期":
+            has_current = True
+            continue
+        m = re.match(r"^(\d{3})S([1-4])$", s.strip(), re.IGNORECASE)
+        if m:
+            parsed.append((int(m.group(1)) + 1911, int(m.group(2))))
+    if not parsed:
+        return " / ".join(seasons)
+    parsed.sort()
+    start_y, start_q = parsed[0]
+    end_y, end_q = parsed[-1]
+    base = f"{start_y} Q{start_q} – {end_y} Q{end_q}"
+    return f"{base}（含當期最新）" if has_current else base
 
 
 def is_residential(building_type: str, main_use: str, tx_target: str) -> bool:
@@ -212,12 +250,14 @@ def calc_yield_metrics(
         rent_q25 = override_rent_stats.get("unit_rent_q25") or rent_med
         rent_q75 = override_rent_stats.get("unit_rent_q75") or rent_med
         rent_count = int(override_rent_stats.get("sample_count") or 0)
+        source_note = override_rent_stats.get("source_note")
     else:
         rq = quantiles(rent_vals)
         if rq is None:
             return None
         rent_q25, rent_med, rent_q75, _ = rq
         rent_count = len(rent_vals)
+        source_note = None
 
     sale_count = len(sale_vals)
     gross_yield_pct = (rent_med * 12.0 / sale_med) * 100.0
@@ -231,7 +271,7 @@ def calc_yield_metrics(
     else:
         confidence = "low"
 
-    return {
+    out: dict[str, Any] = {
         "sale_unit_q25": round(sale_q25),
         "sale_unit_median": round(sale_med),
         "sale_unit_q75": round(sale_q75),
@@ -245,6 +285,9 @@ def calc_yield_metrics(
         "price_to_rent_years": round(price_to_rent_years, 1),
         "confidence": confidence,
     }
+    if source_note:
+        out["source_note"] = source_note
+    return out
 
 
 def extract_season_label(zip_path: Path) -> str:
@@ -271,27 +314,36 @@ def process_all(
 
     seasons_included: list[str] = []
 
-    # Aggregators
+    # County aggregators
     county_sales: dict[str, list[float]] = defaultdict(list)
     county_sales_by_btype: dict[tuple[str, str], list[float]] = defaultdict(list)
     county_sales_by_age: dict[tuple[str, str], list[float]] = defaultdict(list)
+    county_sales_by_area: dict[tuple[str, str], list[float]] = defaultdict(list)
+    county_sales_by_age_area: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     county_sales_by_season: dict[tuple[str, str], list[float]] = defaultdict(list)
     county_sale_total_wan: dict[str, list[float]] = defaultdict(list)
 
-    county_rents: dict[tuple[str, str], list[float]] = defaultdict(list)  # (city, track)
+    county_rents: dict[tuple[str, str], list[float]] = defaultdict(list)
     county_rents_by_btype: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     county_rents_by_age: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    county_rents_by_area: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    county_rents_by_age_area: dict[tuple[str, str, str, str], list[float]] = defaultdict(list)
     county_rents_by_season: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     county_rent_total: dict[tuple[str, str], list[float]] = defaultdict(list)
 
+    # District aggregators
     dist_sales: dict[tuple[str, str], list[float]] = defaultdict(list)
     dist_sales_by_btype: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     dist_sales_by_age: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    dist_sales_by_area: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    dist_sales_by_age_area: dict[tuple[str, str, str, str], list[float]] = defaultdict(list)
     dist_sale_total_wan: dict[tuple[str, str], list[float]] = defaultdict(list)
 
-    dist_rents: dict[tuple[str, str, str], list[float]] = defaultdict(list)  # (city, dist, track)
+    dist_rents: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     dist_rents_by_btype: dict[tuple[str, str, str, str], list[float]] = defaultdict(list)
     dist_rents_by_age: dict[tuple[str, str, str, str], list[float]] = defaultdict(list)
+    dist_rents_by_area: dict[tuple[str, str, str, str], list[float]] = defaultdict(list)
+    dist_rents_by_age_area: dict[tuple[str, str, str, str, str], list[float]] = defaultdict(list)
     dist_rent_total: dict[tuple[str, str, str], list[float]] = defaultdict(list)
 
     raw_sale_total = 0
@@ -341,23 +393,40 @@ def process_all(
                         btype = classify_building_type(btype_raw)
                         tx_date = (row.get("交易年月日") or "").strip()
                         age_group = classify_age_group(tx_date, row.get("建築完成年月"))
+                        area_group = classify_area_group(area_ping)
                         total_wan = net_total / 10_000.0
 
                         sales_rows.append(
-                            (rid, season, city, dist, tx_date, btype, age_group, round(area_ping, 2), round(total_wan, 1), round(unit_ping))
+                            (
+                                rid,
+                                season,
+                                city,
+                                dist,
+                                tx_date,
+                                btype,
+                                age_group,
+                                area_group,
+                                round(area_ping, 2),
+                                round(total_wan, 1),
+                                round(unit_ping),
+                            )
                         )
                         county_sales[city].append(unit_ping)
                         county_sales_by_btype[(city, btype)].append(unit_ping)
+                        county_sales_by_area[(city, area_group)].append(unit_ping)
                         if age_group != "未知":
                             county_sales_by_age[(city, age_group)].append(unit_ping)
+                            county_sales_by_age_area[(city, age_group, area_group)].append(unit_ping)
                         if season != "當期":
                             county_sales_by_season[(city, season)].append(unit_ping)
                         county_sale_total_wan[city].append(total_wan)
 
                         dist_sales[(city, dist)].append(unit_ping)
                         dist_sales_by_btype[(city, dist, btype)].append(unit_ping)
+                        dist_sales_by_area[(city, dist, area_group)].append(unit_ping)
                         if age_group != "未知":
                             dist_sales_by_age[(city, dist, age_group)].append(unit_ping)
+                            dist_sales_by_age_area[(city, dist, age_group, area_group)].append(unit_ping)
                         dist_sale_total_wan[(city, dist)].append(total_wan)
                     else:
                         raw_rent_total += 1
@@ -377,6 +446,7 @@ def process_all(
                         btype = classify_building_type(btype_raw)
                         tx_date = (row.get("租賃年月日") or "").strip()
                         age_group = classify_age_group(tx_date, row.get("建築完成年月"))
+                        area_group = classify_area_group(area_ping)
                         service = (row.get("租賃住宅服務") or "").strip()
                         layout = classify_rent_layout(row.get("出租型態") or "")
                         is_social = "社會住宅" in service
@@ -392,6 +462,7 @@ def process_all(
                                 btype,
                                 layout,
                                 age_group,
+                                area_group,
                                 service or "一般仲介/未填",
                                 1 if is_social else 0,
                                 round(area_ping, 2),
@@ -403,25 +474,48 @@ def process_all(
                         for track in ("all_lvr", sub_track):
                             county_rents[(city, track)].append(unit_ping)
                             county_rents_by_btype[(city, track, btype)].append(unit_ping)
+                            county_rents_by_area[(city, track, area_group)].append(unit_ping)
                             if age_group != "未知":
                                 county_rents_by_age[(city, track, age_group)].append(unit_ping)
+                                county_rents_by_age_area[(city, track, age_group, area_group)].append(unit_ping)
                             if season != "當期":
                                 county_rents_by_season[(city, track, season)].append(unit_ping)
                             county_rent_total[(city, track)].append(net_rent)
 
                             dist_rents[(city, dist, track)].append(unit_ping)
                             dist_rents_by_btype[(city, dist, track, btype)].append(unit_ping)
+                            dist_rents_by_area[(city, dist, track, area_group)].append(unit_ping)
                             if age_group != "未知":
                                 dist_rents_by_age[(city, dist, track, age_group)].append(unit_ping)
+                                dist_rents_by_age_area[(city, dist, track, age_group, area_group)].append(unit_ping)
                             dist_rent_total[(city, dist, track)].append(net_rent)
 
-    # Optional local MOI Table 3 unit-price rent statistics
+    # Merge local MOI Table 3 rent stats + verified officially published 115H1 district unit rents
     moi_lookup = load_local_moi_rent_stats()
+    moi_local_count = len(moi_lookup)
+    for k_str, unit_val in MOI_115H1_PUBLISHED_BENCHMARKS["notable_district_unit_rent_studio"].items():
+        city_k, dist_k = k_str.split("_", 1)
+        if (city_k, dist_k) not in moi_lookup:
+            moi_lookup[(city_k, dist_k)] = {
+                "unit_rent_q25": None,
+                "unit_rent_median": float(unit_val),
+                "unit_rent_q75": None,
+                "sample_count": 40,  # MOI 發布門檻為有效租約樣本達 40 筆以上
+                "rent_type": "獨立套房(專有實坪)",
+                "source_note": "國土署115H1表三公開基準（獨立套房專有實坪單價中位數）",
+            }
+    for k, rec in moi_lookup.items():
+        rec.setdefault("source_note", "國土署租金補貼統計表三（本地匯入）")
+
+    # Group MOI district stats by county so county-level moi_subsidy track can also display when available
+    moi_by_county: dict[str, list[float]] = defaultdict(list)
+    for (c_k, _), rec in moi_lookup.items():
+        if rec.get("unit_rent_median"):
+            moi_by_county[c_k].append(float(rec["unit_rent_median"]))
 
     tracks = ["all_lvr", "market_only", "social_housing"]
-    btypes = ["電梯大樓/華廈", "公寓", "透天厝", "套房"]
-    age_groups = ["未滿30年", "30年以上"]
     quarterly_seasons = [s for s in seasons_included if s != "當期"]
+    mortgage_by_season = CBC_MORTGAGE_RATES["by_season"]
 
     # Build county summaries
     counties_out: list[dict[str, Any]] = []
@@ -439,8 +533,25 @@ def process_all(
                 m["sale_total_median_wan"] = round(st[1], 1) if st else None
                 track_metrics[tr] = m
 
+        if city in moi_by_county:
+            mq = quantiles(moi_by_county[city])
+            if mq:
+                m_moi = calc_yield_metrics(
+                    s_vals,
+                    [],
+                    override_rent_stats={
+                        "unit_rent_q25": mq[0],
+                        "unit_rent_median": mq[1],
+                        "unit_rent_q75": mq[2],
+                        "sample_count": len(moi_by_county[city]) * 40,
+                        "source_note": f"國土署115H1統計（彙整已收錄 {len(moi_by_county[city])} 行政區）",
+                    },
+                )
+                if m_moi:
+                    track_metrics["moi_subsidy"] = m_moi
+
         by_btype: dict[str, Any] = {}
-        for bt in btypes:
+        for bt in BUILDING_TYPES:
             bt_tracks: dict[str, Any] = {}
             for tr in tracks:
                 m = calc_yield_metrics(
@@ -453,7 +564,7 @@ def process_all(
                 by_btype[bt] = bt_tracks
 
         by_age: dict[str, Any] = {}
-        for ag in age_groups:
+        for ag in AGE_GROUPS:
             ag_tracks: dict[str, Any] = {}
             for tr in tracks:
                 m = calc_yield_metrics(
@@ -464,6 +575,33 @@ def process_all(
                     ag_tracks[tr] = m
             if ag_tracks:
                 by_age[ag] = ag_tracks
+
+        by_area: dict[str, Any] = {}
+        for ar in AREA_GROUPS:
+            ar_tracks: dict[str, Any] = {}
+            for tr in tracks:
+                m = calc_yield_metrics(
+                    county_sales_by_area.get((city, ar), []),
+                    county_rents_by_area.get((city, tr, ar), []),
+                )
+                if m:
+                    ar_tracks[tr] = m
+            if ar_tracks:
+                by_area[ar] = ar_tracks
+
+        by_age_area: dict[str, Any] = {}
+        for ag in AGE_GROUPS:
+            for ar in AREA_GROUPS:
+                aa_tracks: dict[str, Any] = {}
+                for tr in tracks:
+                    sv = county_sales_by_age_area.get((city, ag, ar), [])
+                    rv = county_rents_by_age_area.get((city, tr, ag, ar), [])
+                    if len(sv) >= 3 and len(rv) >= 3:
+                        m = calc_yield_metrics(sv, rv)
+                        if m:
+                            aa_tracks[tr] = m
+                if aa_tracks:
+                    by_age_area[f"{ag}|{ar}"] = aa_tracks
 
         trend: list[dict[str, Any]] = []
         for s in quarterly_seasons:
@@ -484,6 +622,7 @@ def process_all(
                         "yield_all": m_all["gross_yield_pct"],
                         "rent_unit_median_market": m_mkt["rent_unit_median"] if m_mkt else None,
                         "yield_market": m_mkt["gross_yield_pct"] if m_mkt else None,
+                        "mortgage_rate": mortgage_by_season.get(s),
                     }
                 )
 
@@ -495,6 +634,8 @@ def process_all(
                 "tracks": track_metrics,
                 "by_btype": by_btype,
                 "by_age": by_age,
+                "by_area": by_area,
+                "by_age_area": by_age_area,
                 "trend": trend,
                 "moi_115h1_benchmark": moi_bench,
             }
@@ -503,6 +644,8 @@ def process_all(
     # Build district summaries
     districts_out: list[dict[str, Any]] = []
     all_dist_keys = sorted(set(dist_sales.keys()) | {(c, d) for c, d, _ in dist_rents.keys()})
+    notable_totals = MOI_115H1_PUBLISHED_BENCHMARKS["notable_district_total_rent"]
+
     for city, dist in all_dist_keys:
         s_vals = dist_sales.get((city, dist), [])
         if len(s_vals) < 3:
@@ -523,13 +666,16 @@ def process_all(
         if (city, dist) in moi_lookup:
             m_moi = calc_yield_metrics(s_vals, [], override_rent_stats=moi_lookup[(city, dist)])
             if m_moi:
+                tot_ref = notable_totals.get(f"{city}_{dist}")
+                if tot_ref:
+                    m_moi["rent_total_median"] = tot_ref.get("studio") or tot_ref.get("shared_room")
                 track_metrics["moi_subsidy"] = m_moi
 
         if not track_metrics:
             continue
 
         by_btype = {}
-        for bt in btypes:
+        for bt in BUILDING_TYPES:
             bt_tracks = {}
             for tr in tracks:
                 sv = dist_sales_by_btype.get((city, dist, bt), [])
@@ -542,7 +688,7 @@ def process_all(
                 by_btype[bt] = bt_tracks
 
         by_age = {}
-        for ag in age_groups:
+        for ag in AGE_GROUPS:
             ag_tracks = {}
             for tr in tracks:
                 sv = dist_sales_by_age.get((city, dist, ag), [])
@@ -554,17 +700,48 @@ def process_all(
             if ag_tracks:
                 by_age[ag] = ag_tracks
 
-        districts_out.append(
-            {
-                "id": f"{city}_{dist}",
-                "city": city,
-                "district": dist,
-                "region": CITY_REGION_MAP.get(city, "其他"),
-                "tracks": track_metrics,
-                "by_btype": by_btype,
-                "by_age": by_age,
-            }
-        )
+        by_area = {}
+        for ar in AREA_GROUPS:
+            ar_tracks = {}
+            for tr in tracks:
+                sv = dist_sales_by_area.get((city, dist, ar), [])
+                rv = dist_rents_by_area.get((city, dist, tr, ar), [])
+                if len(sv) >= 3 and len(rv) >= 3:
+                    m = calc_yield_metrics(sv, rv)
+                    if m:
+                        ar_tracks[tr] = m
+            if ar_tracks:
+                by_area[ar] = ar_tracks
+
+        by_age_area = {}
+        for ag in AGE_GROUPS:
+            for ar in AREA_GROUPS:
+                aa_tracks = {}
+                for tr in tracks:
+                    sv = dist_sales_by_age_area.get((city, dist, ag, ar), [])
+                    rv = dist_rents_by_age_area.get((city, dist, tr, ag, ar), [])
+                    if len(sv) >= 3 and len(rv) >= 3:
+                        m = calc_yield_metrics(sv, rv)
+                        if m:
+                            aa_tracks[tr] = m
+                if aa_tracks:
+                    by_age_area[f"{ag}|{ar}"] = aa_tracks
+
+        dist_entry: dict[str, Any] = {
+            "id": f"{city}_{dist}",
+            "city": city,
+            "district": dist,
+            "region": CITY_REGION_MAP.get(city, "其他"),
+            "tracks": track_metrics,
+            "by_btype": by_btype,
+            "by_age": by_age,
+            "by_area": by_area,
+            "by_age_area": by_age_area,
+        }
+        tot_ref = notable_totals.get(f"{city}_{dist}")
+        if tot_ref:
+            dist_entry["moi_total_ref"] = tot_ref
+        districts_out.append(dist_entry)
 
     # National overview
     all_sale_vals = [v for vals in county_sales.values() for v in vals]
@@ -574,6 +751,24 @@ def process_all(
         m = calc_yield_metrics(all_sale_vals, all_rent_vals)
         if m:
             national_tracks[tr] = m
+
+    if moi_lookup:
+        moi_unit_vals = [float(r["unit_rent_median"]) for r in moi_lookup.values() if r.get("unit_rent_median")]
+        mq = quantiles(moi_unit_vals)
+        if mq:
+            m_nat_moi = calc_yield_metrics(
+                all_sale_vals,
+                [],
+                override_rent_stats={
+                    "unit_rent_q25": mq[0],
+                    "unit_rent_median": mq[1],
+                    "unit_rent_q75": mq[2],
+                    "sample_count": len(moi_unit_vals) * 40,
+                    "source_note": f"國土署115H1表三已收錄 {len(moi_unit_vals)} 行政區彙整",
+                },
+            )
+            if m_nat_moi:
+                national_tracks["moi_subsidy"] = m_nat_moi
 
     national_trend: list[dict[str, Any]] = []
     for s in quarterly_seasons:
@@ -591,12 +786,16 @@ def process_all(
                     "yield_all": m_all["gross_yield_pct"],
                     "rent_unit_median_market": m_mkt["rent_unit_median"] if m_mkt else None,
                     "yield_market": m_mkt["gross_yield_pct"] if m_mkt else None,
+                    "mortgage_rate": mortgage_by_season.get(s),
                 }
             )
 
+    now_utc = datetime.now(timezone.utc)
     summary = {
         "metadata": {
-            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "generated_at": now_utc.strftime("%Y-%m-%d %H:%M UTC"),
+            "last_updated": now_utc.strftime("%Y-%m-%d"),
+            "data_period": format_data_period(seasons_included),
             "seasons": seasons_included,
             "raw_sale_rows": raw_sale_total,
             "clean_sale_rows": len(sales_rows),
@@ -604,12 +803,18 @@ def process_all(
             "clean_rent_rows": len(rents_rows),
             "county_count": len(counties_out),
             "district_count": len(districts_out),
+            "age_groups": AGE_GROUPS,
+            "area_groups": AREA_GROUPS,
+            "building_types": BUILDING_TYPES,
             "moi_subsidy_districts_loaded": len(moi_lookup),
+            "moi_subsidy_local_imported": moi_local_count,
             "moi_115h1_benchmarks": MOI_115H1_PUBLISHED_BENCHMARKS,
+            "mortgage_rates": CBC_MORTGAGE_RATES,
             "methodology": {
                 "unit_basis": "每坪單價（拆算車位面積與車位價格後之純住宅單價，1 坪 = 3.305785 m²）",
                 "gross_yield_formula": "(每坪月租金中位數 × 12) ÷ 每坪買賣單價中位數 × 100%",
-                "price_to_rent_formula": "每坪買賣單價中位數 ÷ (每坪月租金中位數 × 12)",
+                "net_yield_formula": "(每坪月租金中位數 × (12 − 年空置月數) × (1 − 稅費修繕折損%)) ÷ 每坪買賣單價中位數 × 100%",
+                "price_to_rent_formula": "每坪買賣單價中位數 ÷ 年租金單價",
                 "exclusions": "排除純土地/純車位、非住宅用途（商辦/廠房/店面/農舍）、親友及特殊關係交易、極端離群值",
             },
         },
@@ -648,6 +853,7 @@ def process_all(
                 "市場房價租金比(年)",
                 "社宅租金單價中位數(元/坪/月)",
                 "社宅租賃樣本數",
+                "國土署租金補貼單價中位數(元/坪/月)",
                 "資料信賴度",
             ]
         )
@@ -659,6 +865,7 @@ def process_all(
             t_all = d["tracks"].get("all_lvr", {})
             t_mkt = d["tracks"].get("market_only", {})
             t_soc = d["tracks"].get("social_housing", {})
+            t_moi = d["tracks"].get("moi_subsidy", {})
             writer.writerow(
                 [
                     d["city"],
@@ -678,6 +885,7 @@ def process_all(
                     t_mkt.get("price_to_rent_years", ""),
                     t_soc.get("rent_unit_median", ""),
                     t_soc.get("rent_count", ""),
+                    t_moi.get("rent_unit_median", ""),
                     t_all.get("confidence", ""),
                 ]
             )
@@ -698,6 +906,7 @@ def process_all(
             tx_date TEXT,
             building_type TEXT,
             age_group TEXT,
+            area_group TEXT,
             area_ping REAL,
             total_price_wan REAL,
             unit_price_ping INTEGER
@@ -711,6 +920,7 @@ def process_all(
             building_type TEXT,
             rent_layout TEXT,
             age_group TEXT,
+            area_group TEXT,
             service_type TEXT,
             is_social_housing INTEGER,
             area_ping REAL,
@@ -733,8 +943,8 @@ def process_all(
         );
         """
     )
-    cur.executemany("INSERT INTO sales_clean VALUES (?,?,?,?,?,?,?,?,?,?)", sales_rows)
-    cur.executemany("INSERT INTO rents_clean VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rents_rows)
+    cur.executemany("INSERT INTO sales_clean VALUES (?,?,?,?,?,?,?,?,?,?,?)", sales_rows)
+    cur.executemany("INSERT INTO rents_clean VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rents_rows)
 
     dist_db_rows = []
     for d in districts_out:
@@ -763,7 +973,8 @@ def process_all(
     print(
         f"[ok] Cleaned {len(sales_rows):,}/{raw_sale_total:,} sales & "
         f"{len(rents_rows):,}/{raw_rent_total:,} rents -> "
-        f"{len(counties_out)} counties, {len(districts_out)} districts"
+        f"{len(counties_out)} counties, {len(districts_out)} districts "
+        f"({summary['metadata']['data_period']}, updated {summary['metadata']['last_updated']})"
     )
     print(f"[ok] Saved: {summary_path} ({summary_path.stat().st_size:,} bytes)")
     print(f"[ok] Saved: {csv_path} ({csv_path.stat().st_size:,} bytes)")

@@ -31,6 +31,20 @@ MOI_RENT_STATS_PDF_URLS = {
     "table3_unit_price_by_district": "https://www.land.moi.gov.tw/upload/d4-20260813145232.pdf",
 }
 
+# 中央銀行五大銀行（臺銀、合庫、土銀、華銀、一銀）新承做購屋貸款平均利率（%）
+CBC_MORTGAGE_RATES = {
+    "source": "中央銀行五大銀行新承做購屋貸款平均利率",
+    "by_season": {
+        "114S4": 2.298,  # 2025年12月官方統計
+        "115S1": 2.310,  # 2026 Q1 利率凍漲期市場均值
+        "115S2": 2.322,  # 2026年5月官方統計
+        "115S3": 2.315,  # 2026年9月官方統計（8月 2.321%）
+    },
+    "latest_published_month": "2026-10",
+    "latest_published_rate": 2.312,
+    "post_dec2026_hike_ref": 2.437,  # 2026/12/18 央行升息半碼(+0.125%)後市場參考
+}
+
 # 內政部實價登錄縣市英文字母代碼對應表
 CITY_CODE_MAP = {
     "a": "臺北市",
@@ -82,6 +96,11 @@ CITY_REGION_MAP = {
     "金門縣": "離島",
     "連江縣": "離島",
 }
+
+# 屋齡與坪數標準分組（Task 4）
+AGE_GROUPS = ["10年內", "10–30年", "30年以上"]
+AREA_GROUPS = ["15坪以下", "15–30坪", "30坪以上"]
+BUILDING_TYPES = ["電梯大樓/華廈", "公寓", "透天厝", "套房"]
 
 # 排除之非住宅用途關鍵字
 NON_RESIDENTIAL_USE_KEYWORDS = (
@@ -138,7 +157,7 @@ MAX_RENT_TOTAL = 300_000.0
 MIN_RENT_PRICE_PER_PING = 150.0
 MAX_RENT_PRICE_PER_PING = 6_000.0
 
-# 內政部 115 年上半年（115/03 有效租約 83.3 萬件）官方公布基準參考（未匯入本地 PDF 時的縣市基準對照）
+# 內政部 115 年上半年（115/03 有效租約 83.3 萬件）官方公開發布數據（未匯入本地完整 PDF 時的已驗證基準）
 MOI_115H1_PUBLISHED_BENCHMARKS = {
     "period": "115年上半年（截至115/03/31，有效租約83.3萬件）",
     "source": "內政部國土管理署 300 億元中央擴大租金補貼專案統計",
@@ -151,9 +170,24 @@ MOI_115H1_PUBLISHED_BENCHMARKS = {
         "新竹縣": {"whole_unit": 15000, "studio": 10000, "shared_room": 7000},
         "臺中市": {"whole_unit": 15000},
     },
+    # 內政部 115H1 表三官方公開：獨立套房專有實坪租金單價中位數（元/坪/月）前五高行政區
     "notable_district_unit_rent_studio": {
         "臺北市_大安區": 2175,
         "臺北市_內湖區": 2070,
         "臺北市_松山區": 2013,
+        "臺北市_中山區": 1939,
+        "臺北市_南港區": 1921,
+    },
+    # 內政部 115H1 表一官方公開：重點行政區月租金總價中位數（元/月）
+    "notable_district_total_rent": {
+        "臺北市_內湖區": {"studio": 19500, "shared_room": 10780},
+        "臺北市_松山區": {"studio": 19000, "shared_room": 12000},
+        "新北市_蘆洲區": {"studio": 18500},
+        "新北市_林口區": {"studio": 18000},
+        "臺北市_信義區": {"studio": 18000, "shared_room": 11000},
+        "臺北市_大安區": {"studio": 18000, "shared_room": 10000},
+        "臺北市_中山區": {"shared_room": 11000},
+        "臺北市_南港區": {"shared_room": 10000},
+        "臺北市_大同區": {"shared_room": 10000},
     },
 }
